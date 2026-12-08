@@ -2,7 +2,7 @@
 websocket_address = "0.0.0.0:8085"
 # The bind address of the Secure WebSocket used for WebRTC signaling
 # Set to an empty string to disable Secure WebSocket
-webssocket_address = "0.0.0.0:8086"
+webssocket_address = ""
 # DER Certificate for Secure WebSocket
 cert_file = "cert.crt"
 # Private Key for Secure WebSocket
