@@ -112,7 +112,7 @@ async fn main() -> Result<()> {
                             mime_type: "video/H265".to_owned(),
                             clock_rate: 90000,
                             channels: 0,
-                            sdp_fmtp_line: "".to_owned(),          // ← try empty
+                            sdp_fmtp_line: "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST".to_owned(),
                             rtcp_feedback: vec![],
                         },
                         "video".to_owned(),
@@ -148,37 +148,43 @@ async fn main() -> Result<()> {
                 let mut out_seq: u16 = 0;
                 let mut out_timestamp: u32 = 0;
                 let mut last_ssrc: u32 = 0;
-                let out_ssrc: u32 = i as u32; // synchronization source identifier
+                let out_ssrc: u32 = (i as u32) + 1; // synchronization source identifier
 
                 let mut packet_count: u32 = 0;
 
-                while let Ok((n, _)) = listener.recv_from(&mut inbound_rtp_packet).await {
+                while let result = listener.recv_from(&mut inbound_rtp_packet).await {
 
-                    packet_count = packet_count + 1;
-                    if packet_count % 1000 == 0 {
-                        info!("Packet Count: {packet_count}");
+                    if let Ok((n, _)) = result {
+                        // packet_count = packet_count + 1;
+                        // if packet_count % 1 == 0 {
+                        //     info!("Packet Count: {packet_count}");
+                        // }
+
+                        // Rewrite sequence number, timestamp, and synchronization source identifier
+                        let in_ssrc = BigEndian::read_u32(&inbound_rtp_packet[8..12]);
+                        let in_timestamp = BigEndian::read_u32(&inbound_rtp_packet[4..8]);
+
+                        out_seq += 1;
+                        if in_ssrc == last_ssrc {
+                            out_timestamp = out_timestamp
+                                .wrapping_add(in_timestamp.wrapping_sub(last_in_timestamp));
+                        }
+                        last_ssrc = in_ssrc;
+                        last_in_timestamp = in_timestamp;
+
+                        BigEndian::write_u16(&mut inbound_rtp_packet[2..4], out_seq);
+                        BigEndian::write_u32(&mut inbound_rtp_packet[4..8], out_timestamp);
+                        BigEndian::write_u32(&mut inbound_rtp_packet[8..12], out_ssrc);
+
+                        if let Err(err) = video_track.write(&inbound_rtp_packet[..n]).await {
+                            error!("[RTP {camera_address}] Error writing to video track: {err}.");
+                            return;
+                        }
                     }
-
-                    // Rewrite sequence number, timestamp, and synchronization source identifier
-                    let in_ssrc = BigEndian::read_u32(&inbound_rtp_packet[8..12]);
-                    let in_timestamp = BigEndian::read_u32(&inbound_rtp_packet[4..8]);
-
-                    out_seq += 1;
-                    if in_ssrc == last_ssrc {
-                        out_timestamp = out_timestamp
-                            .wrapping_add(in_timestamp.wrapping_sub(last_in_timestamp));
+                    else {
+                        info!("Error receiving packet: {}", result.err().unwrap());
                     }
-                    last_ssrc = in_ssrc;
-                    last_in_timestamp = in_timestamp;
-
-                    BigEndian::write_u16(&mut inbound_rtp_packet[2..4], out_seq);
-                    BigEndian::write_u32(&mut inbound_rtp_packet[4..8], out_timestamp);
-                    BigEndian::write_u32(&mut inbound_rtp_packet[8..12], out_ssrc);
-
-                    if let Err(err) = video_track.write(&inbound_rtp_packet[..n]).await {
-                        error!("[RTP {camera_address}] Error writing to video track: {err}.");
-                        return;
-                    }
+                    
                 }
             } else {
                 while let Ok((n, _)) = listener.recv_from(&mut inbound_rtp_packet).await {
