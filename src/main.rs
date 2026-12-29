@@ -179,15 +179,10 @@ async fn main() -> Result<()> {
                 let mut last_ssrc: u32 = 0;
                 let out_ssrc: u32 = (i as u32) + 1; // synchronization source identifier
 
-                let mut packet_count: u32 = 0;
-
+                #[allow(irrefutable_let_patterns)]
                 while let result = listener.recv_from(&mut inbound_rtp_packet).await {
 
                     if let Ok((n, _)) = result {
-                        // packet_count = packet_count + 1;
-                        // if packet_count % 1 == 0 {
-                        //     info!("Packet Count: {packet_count}");
-                        // }
 
                         // Rewrite sequence number, timestamp, and synchronization source identifier
                         let in_ssrc = BigEndian::read_u32(&inbound_rtp_packet[8..12]);
