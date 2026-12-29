@@ -22,3 +22,5 @@ camera_addresses = [
 log_level = "Debug"
 # Rewrite sequence number, timestamp, and synchronization source identifier so clients don't need to reconnect when any stream restarts
 rewrite_rtp_header = true
+# The video codec format the server is expecting to handle (e.g., video/vp8 or video/H265)
+mime_type = "video/H265"

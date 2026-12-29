@@ -39,6 +39,7 @@ struct Config {
     #[serde(deserialize_with = "level_from_str")]
     log_level: log::LevelFilter,
     rewrite_rtp_header: bool,
+    mime_type: String,
 }
 
 fn level_from_str<'de, D>(deserializer: D) -> Result<log::LevelFilter, D::Error>
@@ -100,8 +101,14 @@ async fn main() -> Result<()> {
         .install_default()
         .expect("Failed to install crypto provider.");
 
+    let video_tracks: Arc<Vec<Arc<TrackLocalStaticRTP>>>;
+
     // Create tracks that we send video back to browser on
-    let video_tracks: Arc<Vec<Arc<TrackLocalStaticRTP>>> = Arc::new(
+    if config.mime_type == "video/H265" {
+
+        info!("Expecting video/H265");
+
+        video_tracks = Arc::new(
         config
             .camera_addresses
             .iter()
@@ -120,7 +127,29 @@ async fn main() -> Result<()> {
                 ))
             })
             .collect(),
-    );
+        );
+    } else {
+
+        info!("Expecting {}", config.mime_type);
+
+        video_tracks = Arc::new(
+        config
+            .camera_addresses
+            .iter()
+            .enumerate()
+            .map(|(i,_)| {
+                Arc::new(TrackLocalStaticRTP::new(
+                    webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability {
+                        mime_type: config.mime_type.to_owned(),
+                        ..Default::default()
+                    },
+                    "video".to_owned(),
+                    format!("video{i}").to_owned(),
+                ))
+            })
+            .collect(),
+        )
+    }
 
     // Open a UDP Listener for RTP Packets
     // Read RTP packets forever and send them to the WebRTC Client
