@@ -21,9 +21,10 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::WebSocketStream;
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_VP8};
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_HEVC};
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType};
 use webrtc::track::track_local::track_local_static_rtp::TrackLocalStaticRTP;
 use webrtc::track::track_local::TrackLocalWriter;
 
@@ -38,6 +39,7 @@ struct Config {
     #[serde(deserialize_with = "level_from_str")]
     log_level: log::LevelFilter,
     rewrite_rtp_header: bool,
+    mime_type: String,
 }
 
 fn level_from_str<'de, D>(deserializer: D) -> Result<log::LevelFilter, D::Error>
@@ -95,8 +97,18 @@ async fn main() -> Result<()> {
         .filter(None, config.log_level)
         .init();
 
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("Failed to install crypto provider.");
+
+    let video_tracks: Arc<Vec<Arc<TrackLocalStaticRTP>>>;
+
     // Create tracks that we send video back to browser on
-    let video_tracks: Arc<Vec<Arc<TrackLocalStaticRTP>>> = Arc::new(
+    if config.mime_type == "video/H265" {
+
+        info!("Expecting video/H265");
+
+        video_tracks = Arc::new(
         config
             .camera_addresses
             .iter()
@@ -104,7 +116,31 @@ async fn main() -> Result<()> {
             .map(|(i, _)| {
                 Arc::new(TrackLocalStaticRTP::new(
                     webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability {
-                        mime_type: MIME_TYPE_VP8.to_owned(),
+                            mime_type: "video/H265".to_owned(),
+                            clock_rate: 90000,
+                            channels: 0,
+                            sdp_fmtp_line: "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST".to_owned(),
+                            rtcp_feedback: vec![],
+                        },
+                        "video".to_owned(),
+                        format!("video{i}").to_owned(),
+                ))
+            })
+            .collect(),
+        );
+    } else {
+
+        info!("Expecting {}", config.mime_type);
+
+        video_tracks = Arc::new(
+        config
+            .camera_addresses
+            .iter()
+            .enumerate()
+            .map(|(i,_)| {
+                Arc::new(TrackLocalStaticRTP::new(
+                    webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability {
+                        mime_type: config.mime_type.to_owned(),
                         ..Default::default()
                     },
                     "video".to_owned(),
@@ -112,7 +148,8 @@ async fn main() -> Result<()> {
                 ))
             })
             .collect(),
-    );
+        )
+    }
 
     // Open a UDP Listener for RTP Packets
     // Read RTP packets forever and send them to the WebRTC Client
@@ -140,28 +177,38 @@ async fn main() -> Result<()> {
                 let mut out_seq: u16 = 0;
                 let mut out_timestamp: u32 = 0;
                 let mut last_ssrc: u32 = 0;
-                let out_ssrc: u32 = i as u32; // synchronization source identifier
-                while let Ok((n, _)) = listener.recv_from(&mut inbound_rtp_packet).await {
-                    // Rewrite sequence number, timestamp, and synchronization source identifier
-                    let in_ssrc = BigEndian::read_u32(&inbound_rtp_packet[8..12]);
-                    let in_timestamp = BigEndian::read_u32(&inbound_rtp_packet[4..8]);
+                let out_ssrc: u32 = (i as u32) + 1; // synchronization source identifier
 
-                    out_seq += 1;
-                    if in_ssrc == last_ssrc {
-                        out_timestamp = out_timestamp
-                            .wrapping_add(in_timestamp.wrapping_sub(last_in_timestamp));
+                #[allow(irrefutable_let_patterns)]
+                while let result = listener.recv_from(&mut inbound_rtp_packet).await {
+
+                    if let Ok((n, _)) = result {
+
+                        // Rewrite sequence number, timestamp, and synchronization source identifier
+                        let in_ssrc = BigEndian::read_u32(&inbound_rtp_packet[8..12]);
+                        let in_timestamp = BigEndian::read_u32(&inbound_rtp_packet[4..8]);
+
+                        out_seq += 1;
+                        if in_ssrc == last_ssrc {
+                            out_timestamp = out_timestamp
+                                .wrapping_add(in_timestamp.wrapping_sub(last_in_timestamp));
+                        }
+                        last_ssrc = in_ssrc;
+                        last_in_timestamp = in_timestamp;
+
+                        BigEndian::write_u16(&mut inbound_rtp_packet[2..4], out_seq);
+                        BigEndian::write_u32(&mut inbound_rtp_packet[4..8], out_timestamp);
+                        BigEndian::write_u32(&mut inbound_rtp_packet[8..12], out_ssrc);
+
+                        if let Err(err) = video_track.write(&inbound_rtp_packet[..n]).await {
+                            error!("[RTP {camera_address}] Error writing to video track: {err}.");
+                            return;
+                        }
                     }
-                    last_ssrc = in_ssrc;
-                    last_in_timestamp = in_timestamp;
-
-                    BigEndian::write_u16(&mut inbound_rtp_packet[2..4], out_seq);
-                    BigEndian::write_u32(&mut inbound_rtp_packet[4..8], out_timestamp);
-                    BigEndian::write_u32(&mut inbound_rtp_packet[8..12], out_ssrc);
-
-                    if let Err(err) = video_track.write(&inbound_rtp_packet[..n]).await {
-                        error!("[RTP {camera_address}] Error writing to video track: {err}.");
-                        return;
+                    else {
+                        info!("Error receiving packet: {}", result.err().unwrap());
                     }
+                    
                 }
             } else {
                 while let Ok((n, _)) = listener.recv_from(&mut inbound_rtp_packet).await {
@@ -181,9 +228,6 @@ async fn main() -> Result<()> {
         .with_context(|| format!("[WS] Failed to bind to {}", &config.websocket_address))?;
 
     if config.webssocket_address.len() > 0 {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .expect("[WSS] Failed to install crypto provider.");
         info!("[WSS] Starting on {}.", config.webssocket_address);
         let certs = CertificateDer::pem_file_iter(config.cert_file)
             .expect("[WSS] Error opening certificate file.")
@@ -293,6 +337,37 @@ where
 
     m.register_default_codecs()
         .context("Failed to register default codecs")?;
+    
+    // Prefer the Main profile (profile-id=1) that Chrome is offering
+    m.register_codec(
+        RTCRtpCodecParameters {
+            capability: RTCRtpCodecCapability {
+                mime_type: "video/H265".to_owned(),
+                clock_rate: 90000,
+                channels: 0,
+                sdp_fmtp_line: "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST".to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type: 49,
+            ..Default::default()
+        },
+        RTPCodecType::Video,
+    )?;
+    // Optional: also register the second profile Chrome offered
+    m.register_codec(
+        RTCRtpCodecParameters {
+            capability: RTCRtpCodecCapability {
+                mime_type: MIME_TYPE_HEVC.to_owned(),
+                clock_rate: 90000,
+                channels: 0,
+                sdp_fmtp_line: "level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST".to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type: 51,
+            ..Default::default()
+        },
+        RTPCodecType::Video,
+    )?;
 
     // Create a InterceptorRegistry. This is the user configurable RTP/RTCP Pipeline.
     // This provides NACKs, RTCP Reports and other features. If you use `webrtc.NewPeerConnection`

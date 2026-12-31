@@ -2,7 +2,7 @@
 websocket_address = "0.0.0.0:8085"
 # The bind address of the Secure WebSocket used for WebRTC signaling
 # Set to an empty string to disable Secure WebSocket
-webssocket_address = "0.0.0.0:8086"
+webssocket_address = ""
 # DER Certificate for Secure WebSocket
 cert_file = "cert.crt"
 # Private Key for Secure WebSocket
@@ -22,3 +22,5 @@ camera_addresses = [
 log_level = "Debug"
 # Rewrite sequence number, timestamp, and synchronization source identifier so clients don't need to reconnect when any stream restarts
 rewrite_rtp_header = true
+# The video codec format the server is expecting to handle (e.g., video/vp8 or video/H265)
+mime_type = "video/H265"
